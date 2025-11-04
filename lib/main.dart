@@ -12,8 +12,8 @@ import 'package:pokedex_x/views/teams/team_view.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // await DatabaseHelper.instance.database; // Inicializa la base de datos
-  
+  await DatabaseHelper.instance.database;
+
   runApp(const MyApp());
 }
 

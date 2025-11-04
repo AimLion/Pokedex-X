@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:pokedex_x/auth/login_view.dart';
-import 'package:pokedex_x/global_resources.dart';
+import 'package:pokedex_x/database/pokemon_dao.dart';
 import 'package:pokedex_x/views/dashboard_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
@@ -14,99 +14,101 @@ class SplashScreen extends StatefulWidget {
 }
 
 class _SplashScreenState extends State<SplashScreen> {
+  late PokemonDAO _pokemonDAO;
+  bool _isLoading = true;
+
   @override
   void initState() {
     super.initState();
-    precargarDatos();
+    _pokemonDAO = PokemonDAO(); // Inicializa el DAO
+    precargarDatosYNavegar();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: Center(
-        child: isLoading
-            ? const CircularProgressIndicator() // Muestra un indicador de carga
-            : TextButton(
-                onPressed: () => Navigator.pushReplacement(
-                  context,
-                  MaterialPageRoute(builder: (context) => const Login()),
-                ),
-                child: const Text("Its Splash. Go to Login"),
-              ),
+        child: _isLoading ? const CircularProgressIndicator() : TextButton(
+          onPressed: () => Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (context) => const Login()),
+          ),
+          child: const Text("Its Splash. Go to Login"),
+        ),
       ),
     );
   }
 
-  // Función para cargar todos los Pokémon
-  void precargarDatos() async {
+  /// Función para verificar la BD, cargar si es necesario y LUEGO navegar.
+  void precargarDatosYNavegar() async {
     String urlAPI = 'https://pokeapi.co/api/v2/';
-    setState(() {
-      isLoading = true;
-    });
 
-    try {// Llamada a todos los Pokémon
-      final response = await http.get(
-        // URL PRUEBA
-        Uri.parse('${urlAPI}pokemon?limit=20&offset=0'),
-        // URL FINAL
-        // Uri.parse('${urlAPI}pokemon?limit=1024&offset=0'),
-        headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
-      );
+    try {
+      int count = await _pokemonDAO.getPokemonCount();
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
+      if (count < 1000) {
+        print('Base de datos vacía o incompleta. Iniciando descarga masiva...');
 
-        for (var pokemon in data['results']) {
-          // print('Cargando pokemon: ${pokemon['name']}');
-          String name = pokemon['name'];
-          String url = pokemon['url'];
+        // 1. Obtener la lista COMPLETA
+        final response = await http.get(
+          Uri.parse('${urlAPI}pokemon?limit=1025&offset=0'),
+          headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+        );
 
-          // Llamada al endpoint pokemon-species para región y cadena de evolución
-          final speciesResponse = await http.get(
-            Uri.parse('${urlAPI}pokemon-species/$name/'),
-            headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
-          );
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          List<dynamic> results = data['results'];
 
-          if (speciesResponse.statusCode == 200) {
-            final speciesData = jsonDecode(speciesResponse.body);
+          // Procesar uno por uno.
+          for (int i = 0; i < results.length; i++) {
+            var pokemonSummary = results[i];
+            String url = pokemonSummary['url'];
 
-            // Extraer región
-            final region = speciesData['pokedex_numbers'].map((pokedex) => pokedex['pokedex']['name']);
-
-            // Extraer URL de la cadena de evolución (si existe)
-            String evolutionUrl = speciesData['evolution_chain']?['url'] ?? '';
-
-            // Extraer tipos
+            // 2. Obtener los datos completos de ESE Pokémon. Esta es la ÚNICA llamada extra que necesitamos.
             final pokemonResponse = await http.get(Uri.parse(url));
-            final pokemonData = jsonDecode(pokemonResponse.body);
-            String frontSprite = pokemonData['sprites']['front_default'];
-            List types = (pokemonData['types'] as List)
-                .map((type) => type['type']['name'])
-                .toList();
 
-            print(name);
+            if (pokemonResponse.statusCode == 200) {
+              final pokemonData = jsonDecode(pokemonResponse.body);
 
-            // Guardar en la lista global
-            pokemonsInfoStatic.add({
-              'name': name,
-              'url': url,
-              'regions': region,
-              'types': types,
-              'evolution_url': evolutionUrl, // Guardar la URL
-              'front_sprite': frontSprite,
-            });
+              String speciesUrl = pokemonData['species']?['url'] ?? '';
+              String regionName = 'unknown'; // Valor por defecto
+
+              if (speciesUrl.isNotEmpty) {
+                final speciesResponse = await http.get(Uri.parse(speciesUrl));
+                if (speciesResponse.statusCode == 200) {
+                  final speciesData = jsonDecode(speciesResponse.body);
+                  // Extraemos el nombre de la generación (ej: "generation-i")
+                  regionName = speciesData['generation']?['name'] ?? 'unknown';
+                }
+              }
+
+              // 3. Usar nuestro brillante DAO para insertar todo.
+              await _pokemonDAO.insertPokemonWithDetails(pokemonData, regionName);
+              print('Pokemon ${pokemonData['name']} (ID: ${pokemonData['id']}) (Región: $regionName) ingresado a la BD.');
+            } else {
+              print('Error al descargar ${pokemonSummary['name']}: ${pokemonResponse.statusCode}');
+            }
           }
+          print('Descarga masiva completada.');
+        } else {
+          print('Error al obtener la lista de Pokémon: ${response.statusCode}');
         }
+      } else {
+        print(
+          'La base de datos ya está poblada con $count Pokémon. Saltando descarga.',
+        );
       }
     } catch (e) {
-      print('Error al precargar datos: $e');
+      print('Error catastrófico durante la precarga de datos: $e');
     }
 
-    setState(() {
-      isLoading = false;
-    });
-
-    checkLoginStatus();
+    if (mounted) {
+      // Comprobación de seguridad básica
+      setState(() {
+        _isLoading = false;
+      });
+      checkLoginStatus();
+    }
   }
 
   // Función para verificar el inicio de sesión
@@ -114,18 +116,11 @@ class _SplashScreenState extends State<SplashScreen> {
     SharedPreferences prefs = await SharedPreferences.getInstance();
     String? namePokemon = prefs.getString('namePokemon');
 
-    if (namePokemon != null) {
-      // Si hay token, redirigir al dashboard
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => const DashboardView()),
-      );
-    } else {
-      // Si no hay token, redirigir al login
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => const Login()),
-      );
-    }
+    // Si hay token, redirigir al dashboard, si no, redirigir al login
+    Navigator.pushReplacement(context, 
+      MaterialPageRoute(
+        builder: (context) => namePokemon != null? DashboardView() : Login()
+        )
+    );
   }
 }
